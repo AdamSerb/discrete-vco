@@ -1,0 +1,108 @@
+* Discrete 1 V/oct sawtooth VCO core (CEM3340-style functional equivalent)
+* Generic SPICE3 syntax (ngspice, LTspice, Proteus). NOT yet run in any simulator:
+* check the first transient run and adjust .TRAN step / models if it does not converge.
+*
+* Nodes: VCC=+12V VEE=-12V V5P=+5V
+*   CVIN input CV, CVP summed CV, NB2 base of Q2, NEM common emitters
+*   NC1 Q1 collector (A2 virtual ground), NC2 Q2 collector (A3 virtual ground)
+*   NRAMP integrator output, NCMP comparator output, NQB base of Q3
+
+* ---------------- supplies ----------------
+VPOS VCC 0 DC 12
+VNEG VEE 0 DC -12
+V5   V5P 0 DC 5
+
+* ---------------- control voltage test source ----------------
+* staircase 0,1,2,3 V, 25 ms per step
+VCV CVIN 0 PWL(0 0 24.9m 0 25m 1 49.9m 1 50m 2 74.9m 2 75m 3 100m 3)
+VCOARSE NCO 0 DC 0
+VFINE   NFI 0 DC 0
+
+* ---------------- block 1: summer A1a (inverting) + inverter A1b ----------------
+RIN1 CVIN SUMN 100K
+RIN2 NCO  SUMN 100K
+RIN3 NFI  SUMN 1MEG
+RF1  N1A  SUMN 100K
+XA1A 0 SUMN N1A VCC VEE OPAMP
+RIN4 N1A  INB 100K
+RF2  CVP  INB 100K
+XA1B 0 INB CVP VCC VEE OPAMP
+
+* ---------------- block 2: exponential converter ----------------
+RTOP CVP  DIV1 100K
+RTRM DIV1 NB2  10K
+* 2k tempco resistor, +3500 ppm/degC (SPICE: TC1 relative to TNOM)
+RTC  NB2  0    2K TC=3.5E-3
+Q1 NC1 0   NEM QN
+Q2 NC2 NB2 NEM QN
+RIR1 V5P  NIR  3.3MEG
+RIR2 NIR  NC1  500K
+XA2  0 NC1 NEM VCC VEE OPAMP
+CA2  NEM NC1 30P
+
+* ---------------- block 3: integrator, comparator, reset ----------------
+XA3  0 NC2 NRAMP VCC VEE OPAMP
+CINT NRAMP NC2 1N
+Q3   NRAMP NQB NC2 QN
+RQB  NCMP NQB 10K
+* comparator: + input NY (ramp through Rs, feedback Rh), - input NREF
+RS   NRAMP NY 39K
+RH   NCMP  NY 100K
+RRA  V5P NREF 33K
+RRB  NREF 0   82K
+XU1  NY NREF NCMP VCC 0 CMP
+
+* ---------------- block 4: shaping ----------------
+* A4: inverting summer, 47k in, 100k feedback, 82k from -5 V offset
+VNEG5 V5N 0 DC -5
+R4IN  NRAMP N4 47K
+R4OFF V5N   N4 82K
+R4F   NSAW  N4 100K
+XA4   0 N4 NSAW VCC VEE OPAMP
+* A5: PWM comparator, SAW vs pulse-width voltage
+VPW NPW 0 DC 0
+XU2 NSAW NPW NSQ VCC VEE CMP
+ROUT NSQ NSQO 1K
+
+* ---------------- models ----------------
+.MODEL QN NPN(IS=1E-14 BF=300 VAF=100 RB=10 CJE=2P CJC=1P TF=0.4N)
+.MODEL DMOD D(IS=1E-14)
+
+* generic op-amp: GBW ~3 MHz, output swing about 0.9 V inside the rails
+.SUBCKT OPAMP INP INN OUT VCC VEE
+G1 0 N1 INP INN 1E-3
+R1 N1 0 1E8
+C1 N1 0 53P
+EH NHX 0 VCC 0 1
+VSH NH NHX DC -1.5
+DH N1 NH DMOD
+EL NLX 0 VEE 0 1
+VSL NL NLX DC 1.5
+DL NL N1 DMOD
+E1 N2 0 N1 0 1
+ROUT N2 OUT 75
+RIN INP INN 1E9
+.ENDS OPAMP
+
+* generic comparator (LM311-like swing: full rail to rail between VEE and VCC)
+.SUBCKT CMP INP INN OUT VCC VEE
+G1 0 N1 INP INN 1E-3
+R1 N1 0 1E8
+C1 N1 0 5P
+EH NHX 0 VCC 0 1
+VSH NH NHX DC -0.6
+DH N1 NH DMOD
+EL NLX 0 VEE 0 1
+VSL NL NLX DC 0.6
+DL NL N1 DMOD
+E1 N2 0 N1 0 1
+ROUT N2 OUT 75
+RIN INP INN 1E9
+.ENDS CMP
+
+* ---------------- analysis ----------------
+.IC V(NRAMP)=0.3 V(NCMP)=0
+.TRAN 2U 100M UIC
+.OPTIONS RELTOL=1E-4 ABSTOL=1E-13 VNTOL=1E-7 GMIN=1E-13
+.PRINT TRAN V(CVP) V(NRAMP) V(NCMP) V(NSAW)
+.END
